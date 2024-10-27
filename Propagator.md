@@ -99,3 +99,47 @@ private void stepInternal(PropagationPoints changedPoints) {
 ```
 
 Взглянем на обработку грязных компонент. На мой взгляд место с наибольшей долей магии.
+
+```
+void processDirtyComponents() {
+        if (!dirtyComponents.isEmpty()) {
+            // This seeming wasted copy is to avoid ConcurrentModifications
+            // if we used an iterator instead.
+            // я все еще не понимаю необходимости 4 попыток преобразования dirtyComponents в массив
+            Object[] toProcess;
+            RuntimeException firstException = null;
+            for (int tries = 4; true; tries--) {
+                try {
+                    toProcess = dirtyComponents.toArray();
+                    break;
+                } catch (RuntimeException e) {
+                    if (firstException == null) firstException = e;
+                    if (tries == 0) {
+                        toProcess = new Object[0];
+                        dirtyComponents = new SmallSet<Component>();
+                        throw firstException;
+                    }
+                }
+            }
+
+            dirtyComponents.clear();
+            for (Object compObj : toProcess) {
+                if (compObj instanceof Component) {
+                    Component comp = (Component) compObj;
+                    comp.propagate(this); //переходим к обработке элемента. Подробнее чуть ниже
+                    if (comp.getFactory() instanceof Pin && parentState != null) { //Pin - контакт
+                        // should be propagated in superstate
+                        parentComp.propagate(parentState);
+                    }
+                }
+            }
+        }
+
+        CircuitState[] subs = new CircuitState[substates.size()];
+        for (CircuitState substate : substates.toArray(subs)) { //обрабатываем все подсхемы
+            substate.processDirtyComponents();
+        }
+    }
+```
+
+Ещё на stepInternal мог возникнуть вопрос: а кто собственно добавляет данные в очередь toProcess? Вот это происходит (по крайней мере при обычной работе схемы без вмешательства пользователя) как раз в comp.propagate(this). Через тучу посредников (CircuitState -> Component (интерфейс, все стандартные элементы logisim принадлежат к его реализации InstanceComponent) -> InstanceFactory (абстрактный класс, как раз от него наследуются все стандартные элементы (кроме Wire и Splitter)) -> InstanceStateImpl -> Propagator (вся цепочка верна для Buffer)) дело доходит до setValue в Propagator, где и происходит добавление в toProcess
