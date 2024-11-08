@@ -97,7 +97,7 @@ private void stepInternal(PropagationPoints changedPoints) {
         clearDirtyComponents();
     }
 ```
-
+Про обработку dirtyPoints написано в другой вики страничке
 Взглянем на обработку грязных компонент. На мой взгляд место с наибольшей долей магии.
 
 ```
