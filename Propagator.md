@@ -10,7 +10,7 @@
 public void propagate() {
         oscPoints.clear();
         clearDirtyPoints();
-        clearDirtyComponents(); //очищаем (де-факто обрабатываем) набор грязных компонентов и Points (де-факто там провода)
+        clearDirtyComponents(); //очищаем (де-факто обрабатываем) набор грязных компонентов и Points
 
         int oscThreshold = simLimit; // simLimit = 1000. Это лимит шагов распространения сигнала, после которого схема считается возбужденной
         int logThreshold = 3 * oscThreshold / 4; //мягкий лимит, нужен для рисования кружочков при возбуждении
@@ -22,7 +22,7 @@ public void propagate() {
                 stepInternal(null); //просто делаем шаг распространения сигнал
             } else if (iters < oscThreshold) {
                 oscAdding = true;
-                stepInternal(oscPoints); //также распространяем сигнал, о разнице ниже
+                stepInternal(oscPoints); //также распространяем сигнал, но запоминаем, где находится сигнал в данный момент
             } else {
                 isOscillating = true; //мы зациклились, распространение сигнала прекращаем
                 oscAdding = false;
@@ -31,11 +31,11 @@ public void propagate() {
         }
         isOscillating = false;
         oscAdding = false;
-        oscPoints.clear();//зачем? у нас же это делается в начале
+        oscPoints.clear();
     }
 ```
 
-в step примерно то же самое, только цикла и проверки на возбуждение нет
+в step то же самое, только цикла (так как делается лишь один шаг распространения) и проверки на возбуждение нет
 
 Перед stepInternal взглянем на очередь (с приоритетом) toProcess, вернее на то, что в ней лежит.
 А лежат в ней SetData с такими параметрами (комментарии оригинальные):
@@ -97,15 +97,15 @@ private void stepInternal(PropagationPoints changedPoints) {
         clearDirtyComponents();
     }
 ```
-Про обработку dirtyPoints написано в другой вики страничке
-Взглянем на обработку грязных компонент. На мой взгляд место с наибольшей долей магии.
+Про обработку dirtyPoints написано в другой вики-страничке.
+Взглянем на обработку грязных компонент. 
 
 ```
 void processDirtyComponents() {
         if (!dirtyComponents.isEmpty()) {
             // This seeming wasted copy is to avoid ConcurrentModifications
             // if we used an iterator instead.
-            // я все еще не понимаю необходимости 4 попыток преобразования dirtyComponents в массив
+            // Найти вариант, при котором это было б необходимо, я не смог, возможно, это пережитки старых версий Java
             Object[] toProcess;
             RuntimeException firstException = null;
             for (int tries = 4; true; tries--) {
@@ -127,7 +127,7 @@ void processDirtyComponents() {
                 if (compObj instanceof Component) {
                     Component comp = (Component) compObj;
                     comp.propagate(this); //переходим к обработке элемента. Подробнее чуть ниже
-                    if (comp.getFactory() instanceof Pin && parentState != null) { //Pin - контакт
+                    if (comp.getFactory() instanceof Pin && parentState != null) { 
                         // should be propagated in superstate
                         parentComp.propagate(parentState);
                     }
@@ -142,4 +142,41 @@ void processDirtyComponents() {
     }
 ```
 
-Ещё на stepInternal мог возникнуть вопрос: а кто собственно добавляет данные в очередь toProcess? Вот это происходит (по крайней мере при обычной работе схемы без вмешательства пользователя) как раз в comp.propagate(this). Через тучу посредников (CircuitState -> Component (интерфейс, все стандартные элементы logisim принадлежат к его реализации InstanceComponent) -> InstanceFactory (абстрактный класс, как раз от него наследуются все стандартные элементы (кроме Wire и Splitter)) -> InstanceStateImpl -> Propagator (вся цепочка верна для Buffer)) дело доходит до setValue в Propagator, где и происходит добавление в toProcess
+Ещё на stepInternal мог возникнуть вопрос: а кто собственно добавляет данные в очередь toProcess? 
+Это происходит (при обычной работе схемы без вмешательства пользователя) как раз в comp.propagate(this). 
+Через множество посредников (например, для Buffer это выглядит так: 
+CircuitState -> InstanceComponent (реализация интерфейса Component, все компоненты, кроме проводов и разветвителей, являются им) 
+-> InstanceFactory (абстрактный класс, от него наследуются все Factory элементов стандартной библиотеки) -> Buffer -> InstanceState -> Propagator) дело доходит до setValue в Propagator, где и происходит добавление в toProcess
+
+```
+void setValue(CircuitState state, Location pt, Value val,
+                  Component cause, int delay) {
+        if (cause instanceof Wire || cause instanceof Splitter) return;
+        if (delay <= 0) {
+            delay = 1;
+        }
+        int randomShift = simRandomShift;
+        if (randomShift > 0) { // random noise is turned on
+            // multiply the delay by 32 so that the random noise
+            // only changes the delay by 3%.
+            delay <<= randomShift;
+            if (!(cause.getFactory() instanceof SubcircuitFactory)) {
+                if (noiseCount > 0) {
+                    noiseCount--;
+                } else {
+                    delay++;
+                    noiseCount = noiseSource.nextInt(1 << randomShift);
+                }
+            }
+        }
+        toProcess.add(new SetData(clock + delay, setDataSerialNumber,
+                state, pt, cause, val));
+        /*DEBUGGING - comment out
+        Simulator.log(clock + ": set " + pt + " in "
+                + state + " to " + val
+                + " by " +
+                cause + " after " + delay); //*/
+
+        setDataSerialNumber++;
+    }
+```
