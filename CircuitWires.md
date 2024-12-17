@@ -112,7 +112,7 @@ void propagate(CircuitState circState, Set<Location> points) {
 
             if (bv != null) {
                 for (Location p : b.points) {
-                    circState.setValueByWire(p, bv);
+                    circState.setValueByWire(p, bv);//здесь компоненты, связанные с проводом, добавляются в грязные
                 }
             }
         }
